@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Gesture Particles - Mobile & PC</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', Courier, monospace; touch-action: none; }
+        
+        /* Full Screen Canvas */
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+        
+        /* Selfie View - Small & Cornered */
+        #video-container { 
+            position: absolute; bottom: 10px; right: 10px; z-index: 2; 
+            border: 1px solid #00ffcc; border-radius: 8px; overflow: hidden;
+            width: 120px; height: 90px; opacity: 0.6; pointer-events: none;
+        }
+        #video-feed { width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; }
+        
+        /* UI Layer */
+        #ui {
+            position: absolute; top: 15px; left: 15px; z-index: 3;
+            color: #00ffcc; pointer-events: none;
+            max-width: 90%;
+        }
+        
+        /* Signature */
+        #signature {
+            position: absolute; bottom: 15px; left: 15px; z-index: 3;
+            color: #00ffcc; opacity: 0.7; font-size: 0.9rem;
+            text-shadow: 0 0 5px rgba(0, 255, 204, 0.5);
+            pointer-events: none;
+            font-weight: bold;
+        }
+
+        h1 { margin: 0; font-size: 1.1rem; text-shadow: 0 0 10px #00ffcc; letter-spacing: -1px; }
+        p { font-size: 0.75rem; opacity: 0.8; margin: 5px 0; }
+        
+        /* Touch Friendly Controls */
+        .controls { pointer-events: auto; margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+        button {
+            background: rgba(0, 255, 204, 0.15); border: 1px solid #00ffcc; color: #00ffcc;
+            padding: 8px 12px; cursor: pointer; transition: 0.2s;
+            font-family: inherit; text-transform: uppercase; font-size: 0.75rem;
+            border-radius: 4px; touch-action: manipulation;
+        }
+        button:active, button:hover { background: #00ffcc; color: #000; }
+        
+        /* Start Overlay (Crucial for Mobile) */
+        #overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); z-index: 100;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #00ffcc; text-align: center;
+        }
+        #start-btn {
+            margin-top: 20px; padding: 15px 30px; font-size: 1.2rem;
+            border: 2px solid #00ffcc; background: transparent; color: #00ffcc;
+            border-radius: 50px; cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Overlay to force user interaction (Needed for Mobile Camera) -->
+    <div id="overlay">
+        <h1>NEURAL PARTICLES</h1>
+        <p>Created by Ak</p>
+        <p style="margin-top:20px; font-size: 0.9rem; color: #aaa;">Requires Camera Access<br>Works best in good lighting</p>
+        <button id="start-btn">TAP TO START</button>
+        <p id="error-msg" style="color:red; display:none; margin-top:10px;">Camera denied or not HTTPS</p>
+    </div>
+
+    <div id="ui">
+        <h1>GESTURE CONTROL</h1>
+        <p>🖐 Move | 🤏 Pinch (Collapse)</p>
+        <div class="controls">
+            <button onclick="setShape('sphere')">Sphere</button>
+            <button onclick="setShape('heart')">Heart</button>
+            <button onclick="setShape('saturn')">Saturn</button>
+            <button onclick="setShape('spiral')">Galaxy</button>
+        </div>
+    </div>
+
+    <div id="signature">Created by Ak</div>
+
+    <div id="video-container">
+        <video id="video-feed" playsinline webkit-playsinline muted></video>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <!-- Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script>
+        // --- CONFIG FOR MOBILE/PC ---
+        // Reduced slightly for mobile performance compatibility
+        const PARTICLE_COUNT = 12000; 
+        const PARTICLE_SIZE = 2.0; 
+        const CAMERA_Z = 65;
+
+        let scene, camera, renderer;
+        let particleSystem, geometry, material;
+        let positions, targetPositions, colors;
+        
+        // Interaction State
+        const interaction = { x: 0, y: 0, pinching: false, active: false };
+        let time = 0;
+
+        // --- 1. STARTUP LOGIC ---
+        document.getElementById('start-btn').addEventListener('click', () => {
+            // Check HTTPS
+            if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                alert("Camera requires HTTPS! Please host on a secure server.");
+            }
+            
+            document.getElementById('start-btn').innerText = "LOADING AI...";
+            init(); // Start Three.js
+            startCamera(); // Start Vision
+        });
+
+        // --- 2. THREE.JS SETUP ---
+        function init() {
+            const container = document.getElementById('canvas-container');
+            
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = CAMERA_Z;
+
+            renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // Limit pixel ratio for mobile perf
+            container.appendChild(renderer.domElement);
+
+            createParticles();
+            
+            window.addEventListener('resize', onWindowResize, false);
+            animate();
+        }
+
+        // --- 3. PARTICLES & SHADERS ---
+        function createParticles() {
+            geometry = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            colors = new Float32Array(PARTICLE_COUNT * 3);
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                positions[i*3] = (Math.random()-0.5)*100;
+                positions[i*3+1] = (Math.random()-0.5)*100;
+                positions[i*3+2] = (Math.random()-0.5)*100;
+                colors[i*3]=0; colors[i*3+1]=1; colors[i*3+2]=1;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uSize: { value: PARTICLE_SIZE },
+                    uMouse: { value: new THREE.Vector3(0, 0, 0) },
+                    uPinch: { value: 0.0 }
+                },
+                vertexShader: `
+                    uniform float uTime;
+                    uniform float uSize;
+                    uniform vec3 uMouse;
+                    uniform float uPinch;
+                    attribute vec3 color;
+                    varying vec3 vColor;
+                    void main() {
+                        vColor = color;
+                        vec3 pos = position;
+                        
+                        // Interactive Logic
+                        float dist = distance(pos, uMouse);
+                        float influence = smoothstep(25.0, 0.0, dist); // Influence radius
+
+                        // Idle movement
+                        pos.x += sin(uTime + pos.y * 0.05) * 0.1;
+                        pos.y += cos(uTime + pos.x * 0.05) * 0.1;
+
+                        if(uPinch > 0.5) {
+                            // Collapse (Black Hole)
+                            pos = mix(pos, uMouse, 0.1 * influence); 
+                        } else {
+                            // Repel/Flow
+                            vec3 dir = normalize(pos - uMouse);
+                            pos += dir * influence * 3.0; 
+                        }
+
+                        vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                        gl_PointSize = uSize * (300.0 / -mvPosition.z);
+                        gl_Position = projectionMatrix * mvPosition;
+                    }
+                `,
+                fragmentShader: `
+                    varying vec3 vColor;
+                    void main() {
+                        float r = distance(gl_PointCoord, vec2(0.5));
+                        if (r > 0.5) discard;
+                        gl_FragColor = vec4(vColor, 1.0 - (r*2.0));
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+            calculateTargetShape('sphere');
+        }
+
+        // --- 4. SHAPES ---
+        function calculateTargetShape(type) {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let x, y, z, r, g, b;
+                const idx = i;
+                
+                if (type === 'sphere') {
+                    const phi = Math.acos(-1 + (2 * idx) / PARTICLE_COUNT);
+                    const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                    const rad = 25;
+                    x = rad * Math.cos(theta) * Math.sin(phi);
+                    y = rad * Math.sin(theta) * Math.sin(phi);
+                    z = rad * Math.cos(phi);
+                    r=0.0; g=0.8; b=1.0;
+                } else if (type === 'heart') {
+                    const t = Math.random()*Math.PI*2;
+                    const s = 1.2;
+                    x = 16*Math.pow(Math.sin(t),3);
+                    y = 13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t);
+                    z = (Math.random()-0.5)*10;
+                    x*=s; y*=s; z*=s; y+=5; // Center it
+                    r=1.0; g=0.2; b=0.4;
+                } else if (type === 'saturn') {
+                    if(Math.random()>0.4) {
+                        const theta=Math.random()*Math.PI*2; const phi=Math.acos(Math.random()*2-1);
+                        x=12*Math.sin(phi)*Math.cos(theta); y=12*Math.sin(phi)*Math.sin(theta); z=12*Math.cos(phi);
+                        r=0.9; g=0.7; b=0.2;
+                    } else {
+                        const a=Math.random()*Math.PI*2; const rad=18+Math.random()*12;
+                        x=rad*Math.cos(a); z=rad*Math.sin(a); y=(Math.random()-0.5);
+                        let ty=y*Math.cos(0.4)-z*Math.sin(0.4); let tz=y*Math.sin(0.4)+z*Math.cos(0.4);
+                        y=ty; z=tz;
+                        r=0.6; g=0.6; b=0.7;
+                    }
+                } else if (type === 'spiral') {
+                    const a = i*0.1; const rad=i*0.005;
+                    x=Math.cos(a)*rad*40; z=Math.sin(a)*rad*40; y=(Math.random()-0.5)*8;
+                    r=0.6; g=0.0; b=1.0;
+                }
+                targetPositions[i*3] = x; targetPositions[i*3+1] = y; targetPositions[i*3+2] = z;
+                colors[i*3] = r; colors[i*3+1] = g; colors[i*3+2] = b;
+            }
+            geometry.attributes.color.needsUpdate = true;
+        }
+        
+        function setShape(shape) { calculateTargetShape(shape); }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.015;
+            material.uniforms.uTime.value = time;
+
+            // Hand Mapping
+            const handX = (interaction.x - 0.5) * 80;
+            const handY = -(interaction.y - 0.5) * 60;
+
+            if (interaction.active) {
+                // Smooth follow
+                material.uniforms.uMouse.value.lerp(new THREE.Vector3(handX, handY, 0), 0.1);
+            } else {
+                // Idle Animation
+                material.uniforms.uMouse.value.set(Math.sin(time)*30, Math.cos(time*0.8)*20, 0);
+            }
+            
+            material.uniforms.uPinch.value = interaction.pinching ? 1.0 : 0.0;
+
+            // Morphing
+            const lerpFactor = interaction.pinching ? 0.02 : 0.04;
+            for(let i=0; i<PARTICLE_COUNT*3; i++) {
+                positions[i] += (targetPositions[i] - positions[i]) * lerpFactor;
+            }
+            geometry.attributes.position.needsUpdate = true;
+            particleSystem.rotation.y = time * 0.05;
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 5. VISION & CAMERA ---
+        function startCamera() {
+            const videoElement = document.getElementById('video-feed');
+
+            const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 0, // 0 is fastest (better for mobile)
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults((results) => {
+                // Hide overlay on first successful hand detection or init
+                document.getElementById('overlay').style.display = 'none';
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    interaction.active = true;
+                    const hand = results.multiHandLandmarks[0];
+                    const x = hand[5].x; 
+                    const y = hand[5].y;
+                    
+                    // Simple smoothing
+                    interaction.x += (x - interaction.x) * 0.3;
+                    interaction.y += (y - interaction.y) * 0.3;
+
+                    // Pinch Check
+                    const thumb = hand[4];
+                    const index = hand[8];
+                    const dist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+                    interaction.pinching = dist < 0.06;
+                } else {
+                    interaction.active = false;
+                    interaction.pinching = false;
+                }
+            });
+
+            const cameraFeed = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({image: videoElement}); },
+                width: 320, height: 240,
+                facingMode: 'user' // IMPORTANT: Forces front camera on mobile
+            });
+
+            cameraFeed.start()
+                .then(() => { console.log("Camera started"); })
+                .catch(err => {
+                    console.error(err);
+                    document.getElementById('error-msg').style.display = 'block';
+                    document.getElementById('start-btn').innerText = "CAMERA ERROR";
+                    alert("Camera access denied. Ensure you are using HTTPS and allowed permissions.");
+                });
+        }
+    </script>
+</body>
+</html>
